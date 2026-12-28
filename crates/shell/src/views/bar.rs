@@ -102,6 +102,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Ac => super::widgets::ac_line(st),
         _ => String::new(),
     }
 }
@@ -139,6 +140,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Ac => w("Air conditioner"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -418,6 +420,34 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
                 f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
                 f.gap(if i > 0 { 3.0 } else { 0.0 });
+            }
+        }
+        Island::Ac => {
+            let good = st.ac_tie == crate::climate::Tie::Good || st.ac_tie == crate::climate::Tie::Waiting;
+            let a = st.ac.as_ref().filter(|_| good);
+            let on = a.is_some_and(|a| a.on);
+            f.icon(super::widgets::ac_glyph(a), 15.0, if on { c.accent } else { c.dim });
+            f.gap(7.0);
+            match a {
+                Some(a) => {
+                    // What it aims for, or how warm the room is while it rests.
+                    if let Some(t) = if a.on { a.target.or(a.room) } else { a.room.or(a.target) } {
+                        f.sized(&super::widgets::ac_degrees(t), "28°", 13.0, 600, c.text);
+                        f.gap(7.0);
+                    }
+                    if a.on {
+                        f.text(&super::widgets::ac_word(&a.mode), 12.5, 400, c.text);
+                        if !a.swings.is_empty() {
+                            f.gap(9.0);
+                            f.icon(g::REFRESH, 11.0, if a.swings() { c.accent } else { c.faint });
+                            f.gap(4.0);
+                            f.text(if a.swings() { tr("Swinging") } else { tr("Still") }, 12.5, 400, c.dim);
+                        }
+                    } else {
+                        f.text(tr("Off"), 12.5, 400, c.dim);
+                    }
+                }
+                None => f.text("–", 13.0, 600, if matches!(st.ac_tie, crate::climate::Tie::Bad(_)) { c.warn } else { c.dim }),
             }
         }
         Island::ScreenTime => {

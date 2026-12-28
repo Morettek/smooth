@@ -105,6 +105,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    Ac,
 }
 
 impl Island {
@@ -122,6 +123,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Ac,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -142,6 +144,14 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub climate: Climate,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Climate {
+    /// Which air conditioner of the account; empty takes the first.
+    pub unit: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +445,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            climate: section(&t, "climate"),
         };
         c.repair();
         c

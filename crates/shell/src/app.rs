@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::climate::{self, Tie, Trouble};
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
@@ -69,6 +70,10 @@ pub enum Tick {
     Weather,
     Calendars,
     Github,
+    /// Look at the air conditioner.
+    Ac,
+    /// Tell it what was clicked.
+    AcSend,
     Limits,
     Agents,
     /// Is there a new version?
@@ -130,6 +135,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    pub ac: Sender<climate::Ask>,
     pub loader: Loader,
 }
 impl Services {
@@ -210,6 +216,9 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
+    /// Changes for the air conditioner that wait to be sent, and how many there have been.
+    pub ac_changes: Vec<smooth_core::ac::Change>,
+    pub ac_turn: u64,
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
@@ -272,8 +281,13 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            ac: climate::start(&link),
             loader: Loader::new(&link),
         };
+        if climate::connected() {
+            st.ac_tie = Tie::Waiting;
+        }
+        let _ = to.ac.send(climate::Ask::Unit(st.cfg.climate.unit.clone()));
         let mut a = App {
             gfx,
             st,
@@ -316,6 +330,8 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
+            ac_changes: vec![],
+            ac_turn: 0,
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
@@ -351,7 +367,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Ac, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -672,6 +688,24 @@ impl App {
                     self.after(Tick::Github, 60 * 60_000);
                 }
             }
+            Tick::Ac => {
+                let open = self.ac_open();
+                // A key that is over does not get better by asking.
+                let hopeless = matches!(self.st.ac_tie, Tie::Off | Tie::SigningIn | Tie::Bad(Trouble::Key | Trouble::Refused | Trouble::SignIn));
+                if !hopeless && (open || self.st.cfg.bar.order.contains(&Island::Ac)) {
+                    if self.visible && self.ac_changes.is_empty() {
+                        let _ = self.to.ac.send(climate::Ask::Read(self.ac_turn));
+                    }
+                    // An account may ask 100 000 times a month.
+                    self.later(Tick::Ac, if open { 10_000 } else { 120_000 });
+                }
+            }
+            Tick::AcSend => {
+                let all = std::mem::take(&mut self.ac_changes);
+                if !all.is_empty() {
+                    let _ = self.to.ac.send(climate::Ask::Do(self.ac_turn, all));
+                }
+            }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
@@ -773,7 +807,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Ac] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -1110,6 +1144,24 @@ impl App {
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
+            }
+            Msg::Ac(a) => {
+                // Not after it was disconnected, and not what was true before the last click.
+                if st.ac_tie == Tie::Off || a.turn < self.ac_turn || a.turn == u64::MAX && !self.ac_changes.is_empty() {
+                    return;
+                }
+                let was = st.ac_tie;
+                st.ac_tie = match a.what {
+                    Ok((ac, units)) => {
+                        (st.ac, st.ac_units) = (Some(ac), units);
+                        Tie::Good
+                    }
+                    Err(e) => Tie::Bad(e),
+                };
+                if st.ac_tie != was {
+                    self.after(Tick::Ac, 10_000);
+                }
+                self.dirty |= topic::AC;
             }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
@@ -1726,6 +1778,7 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ac) => self.after(Tick::Ac, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -1781,9 +1834,12 @@ impl App {
             }
         }
     }
+    fn ac_open(&self) -> bool {
+        self.panel() == Some(&What::Widget(Island::Ac))
+    }
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
-        self.st.drafts.remove(&Field::WifiPassword);
+        self.st.drafts.retain(|f, _| !f.secret());
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
@@ -2169,6 +2225,16 @@ impl App {
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
+        }
+        if was.climate != now.climate {
+            let _ = self.to.ac.send(climate::Ask::Unit(now.climate.unit.clone()));
+            self.ac_changes.clear();
+            self.ac_turn += 1;
+            self.st.ac = None;
+            self.after(Tick::Ac, 0);
+        }
+        if !was.bar.order.contains(&Island::Ac) && now.bar.order.contains(&Island::Ac) {
+            self.after(Tick::Ac, 0);
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();

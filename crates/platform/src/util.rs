@@ -303,6 +303,44 @@ pub fn sha256(b: &[u8]) -> String {
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
 }
+/// Encrypts something so that only this user on this computer can read it.
+pub fn seal(b: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    let from = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `from` is only read, and `to` is freed by `blob`.
+    unsafe { CryptProtectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }.ok()?;
+    Some(blob(to))
+}
+pub fn unseal(b: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    let from = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: as in `seal`.
+    unsafe { CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }.ok()?;
+    Some(blob(to))
+}
+fn blob(b: windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    // SAFETY: Windows filled it in, and leaves freeing it to the caller.
+    unsafe {
+        let v = if b.pbData.is_null() { vec![] } else { std::slice::from_raw_parts(b.pbData, b.cbData as usize).to_vec() };
+        let _ = LocalFree(Some(HLOCAL(b.pbData as _)));
+        v
+    }
+}
+/// 32 digits nobody can guess.
+pub fn random_hex() -> Option<String> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut b = [0u8; 16];
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then(|| b.iter().map(|b| format!("{b:02x}")).collect())
+}
+pub fn base64(b: &[u8]) -> Option<String> {
+    use windows::Win32::Security::Cryptography::*;
+    let how = CRYPT_STRING(CRYPT_STRING_BASE64.0 | CRYPT_STRING_NOCRLF);
+    let mut out = vec![0u16; b.len() * 4 / 3 + 8];
+    let mut n = out.len() as u32;
+    unsafe { CryptBinaryToStringW(b, how, Some(PWSTR(out.as_mut_ptr())), &mut n) }.as_bool().then(|| String::from_utf16_lossy(&out[..n as usize]))
+}
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -396,5 +434,19 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+}
+
+#[cfg(test)]
+mod secrets {
+    use super::*;
+    #[test]
+    fn what_is_sealed_comes_back() {
+        let sealed = seal(b"a key").unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"a key"));
+        assert_eq!(unseal(&sealed).unwrap(), b"a key");
+        assert!(unseal(b"something else").is_none());
+        assert_eq!(base64(b"id:secret").unwrap(), "aWQ6c2VjcmV0");
+        assert_ne!(random_hex().unwrap(), random_hex().unwrap());
     }
 }

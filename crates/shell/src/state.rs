@@ -84,11 +84,12 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    Climate,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Climate, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +117,16 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// A key for SmartThings.
+    AcKey,
+    AcClient,
+    AcSecret,
+}
+impl Field {
+    /// Shown as dots, never copied out, and forgotten when the panel closes.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::AcKey | Field::AcSecret)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +240,9 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     Update,
+    /// Tell the air conditioner.
+    Ac(smooth_core::ac::Change),
+    AcForget,
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -408,6 +422,9 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
+    pub ac: Option<smooth_core::ac::Ac>,
+    pub ac_tie: crate::climate::Tie,
+    pub ac_units: Vec<smooth_core::ac::Unit>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -493,6 +510,9 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
+            ac: None,
+            ac_tie: Default::default(),
+            ac_units: vec![],
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],

@@ -28,6 +28,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Climate => (g::THERMOMETER, tr("Air conditioner")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -192,6 +193,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Ac => tr("Air conditioner"),
     }
 }
 
@@ -456,6 +458,36 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+        }
+        Page::Climate => {
+            use crate::climate::{Tie, Trouble, RETURN};
+            l.section("SmartThings");
+            let tie = st.ac_tie;
+            if tie != Tie::Off {
+                let name = st.ac.as_ref().map_or("SmartThings", |a| if a.name.is_empty() { tr("Air conditioner") } else { a.name.as_str() });
+                l.button(name, super::widgets::ac_says(tie), tr("Disconnect"), Act::AcForget);
+            }
+            if st.ac_units.len() > 1 {
+                for (i, u) in st.ac_units.iter().enumerate() {
+                    let on = u.id == cfg.climate.unit || i == 0 && !st.ac_units.iter().any(|u| u.id == cfg.climate.unit);
+                    let id = u.id.clone();
+                    l.switch(&u.name, "", on, Act::Set(Rc::new(move |c| c.climate.unit.clone_from(&id))));
+                }
+            }
+            if !matches!(tie, Tie::Good | Tie::Waiting | Tie::Bad(Trouble::Away | Trouble::Limit)) {
+                l.section(tr("With a key for one day"));
+                l.button(tr("Get a key"), "account.smartthings.com/tokens", tr("Open"), Act::Url("https://account.smartthings.com/tokens".into()));
+                l.field(tr("Key"), tr("Paste it and press Enter"), Field::AcKey, "");
+                l.section(tr("With an app of your own"));
+                l.note(tr("It signs in once and renews itself. SmartThings asks for its paid Developer Plan to create one."));
+                l.button(tr("Return address"), RETURN, tr("Copy"), Act::Copy(RETURN.into()));
+                l.field("Client ID", "", Field::AcClient, "");
+                l.field("Client secret", tr("Paste it and press Enter"), Field::AcSecret, "");
+            }
+            l.section(tr("Bar"));
+            let on = cfg.bar.order.contains(&Island::Ac);
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ac) } else { c.bar.order.push(Island::Ac) })));
+            l.note(tr("Keys are kept encrypted on this PC and are only sent to SmartThings."));
         }
         Page::Privacy => {
             l.section(tr("What stays here"));

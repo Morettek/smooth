@@ -1,10 +1,12 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
+use crate::climate::{Ask, Tie};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -406,6 +408,24 @@ impl App {
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
             }
+            Act::Ac(c) => {
+                let Some(ac) = &mut self.st.ac else { return };
+                smooth_core::ac::queue(&mut self.ac_changes, ac.needs(c.clone()));
+                ac.apply(&c);
+                self.ac_turn += 1;
+                self.dirty |= topic::AC;
+                // Several clicks on the temperature are one change.
+                self.later(Tick::AcSend, 600);
+            }
+            Act::AcForget => {
+                let _ = self.to.ac.send(Ask::Forget);
+                self.ac_changes.clear();
+                self.ac_turn += 1;
+                (self.st.ac, self.st.ac_tie, self.st.ac_units) = (None, Tie::Off, vec![]);
+                self.cancel(Tick::AcSend);
+                self.cancel(Tick::Ac);
+                self.dirty |= topic::AC;
+            }
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
@@ -607,8 +627,31 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::AcKey if !text.is_empty() => {
+                clear(self);
+                self.ac_connect(Ask::Key(text), Tie::Waiting);
+            }
+            Field::AcClient | Field::AcSecret => {
+                let (client, secret) = (self.st.draft(Field::AcClient).trim().to_string(), self.st.draft(Field::AcSecret).trim().to_string());
+                if !client.is_empty() && !secret.is_empty() {
+                    clear(self);
+                    self.ac_connect(Ask::SignIn { client, secret }, Tie::SigningIn);
+                }
+            }
+            Field::AcKey => {}
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
+    }
+    fn ac_connect(&mut self, ask: Ask, tie: Tie) {
+        self.set_field(None);
+        self.st.ac_tie = tie;
+        self.dirty |= topic::AC;
+        let _ = self.to.ac.send(ask);
+        self.set(|c| {
+            if !c.bar.order.contains(&Island::Ac) {
+                c.bar.order.push(Island::Ac);
+            }
+        });
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {

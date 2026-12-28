@@ -1,7 +1,9 @@
 //! The panels that open above the smaller islands.
 use super::bar::*;
+use crate::climate::{Tie, Trouble};
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::ac::{Ac, Change, Switch};
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
@@ -32,6 +34,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
+            Island::Ac => (440.0, ac_height(st).min(max)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -132,6 +135,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
+        Island::Ac => climate(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
@@ -451,6 +455,179 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+/// What the state of the connection means.
+pub fn ac_says(t: Tie) -> &'static str {
+    match t {
+        Tie::Off => tr("Not connected"),
+        Tie::Waiting => tr("Connecting…"),
+        Tie::SigningIn => tr("Sign in in the browser"),
+        Tie::Good => tr("Connected"),
+        Tie::Bad(Trouble::Key) => tr("The key is no longer valid"),
+        Tie::Bad(Trouble::Refused) => tr("SmartThings does not allow it"),
+        Tie::Bad(Trouble::Limit) => tr("Too many requests for now"),
+        Tie::Bad(Trouble::Away) => tr("SmartThings does not answer"),
+        Tie::Bad(Trouble::None) => tr("No air conditioner on this account"),
+        Tie::Bad(Trouble::SignIn) => tr("Signing in did not work"),
+    }
+}
+/// In the unit the device is set to: what it shows and what the remote shows should be the same.
+pub fn ac_degrees(t: f32) -> String {
+    let s = if t.fract() == 0.0 { format!("{t:.0}°") } else { format!("{t:.1}°") };
+    if smooth_core::i18n::decimal_comma() {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+pub fn ac_glyph(a: Option<&Ac>) -> char {
+    if a.is_some_and(|a| a.mode.starts_with("heat")) {
+        g::SUN
+    } else {
+        g::THERMOMETER
+    }
+}
+/// What it does, in words.
+pub fn ac_line(st: &State) -> String {
+    let Some(a) = st.ac.as_ref().filter(|_| st.ac_tie == Tie::Good) else { return ac_says(st.ac_tie).into() };
+    let room = a.room.map(|t| tr("Room {}").replace("{}", &ac_degrees(t)));
+    let damp = a.humidity.map(|h| smooth_core::i18n::percent(h.round()));
+    let does = if a.on { ac_word(&a.mode) } else { tr("Off").into() };
+    [Some(does), room, damp].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+/// Modes and speeds in the language of the user; one we do not know stays as the service calls it.
+pub fn ac_word(s: &str) -> String {
+    match s {
+        "auto" => tr("Auto"),
+        "aIComfort" => "AI",
+        "purify" | "airPurify" => tr("Air purifier"),
+        "fixed" => tr("Still"),
+        "vertical" => tr("Up and down"),
+        "horizontal" => tr("Sideways"),
+        "all" => tr("Both ways"),
+        "quiet" => tr("Quiet"),
+        "sleep" => tr("Good sleep"),
+        "smart" => "Smart",
+        "speed" => "MAX",
+        "windFree" => "WindFree",
+        "windFreeSleep" => "WindFree Sleep",
+        "cool" => tr("Cool"),
+        "heat" => tr("Heat"),
+        "dry" => tr("Dry"),
+        "wind" | "fan" | "fanOnly" => tr("Fan"),
+        "low" => tr("Low"),
+        "medium" => tr("Medium"),
+        "high" => tr("High"),
+        "turbo" => "Turbo",
+        s => s,
+    }
+    .into()
+}
+/// What can be chosen from: the label of a row, all of it, what it is now, and how to change it.
+type Choice<'x> = (&'static str, Vec<&'x String>, &'x str, fn(String) -> Change);
+fn ac_rows(a: &Ac) -> Vec<Choice<'_>> {
+    // The ones that clean are not for choosing by hand, and six is what fits.
+    fn some(all: &[String]) -> Vec<&String> {
+        all.iter().filter(|m| !m.ends_with("Clean")).take(6).collect()
+    }
+    let rows: [Choice; 3] = [(tr("Mode"), some(&a.modes), &a.mode, Change::Mode), (tr("Fan speed"), some(&a.fans), &a.fan, Change::Fan), (tr("Air flow"), some(&a.swings), &a.swing, Change::Swing)];
+    rows.into_iter().filter(|r| r.1.len() > 1).collect()
+}
+/// Everything that is on or off: its name, its state, whether it works while the device is off, and what a click does.
+fn ac_switches(a: &Ac) -> Vec<(String, bool, bool, Change)> {
+    let extras = a.extras.iter().filter(|e| *e != "off").map(|e| {
+        let on = a.extra == *e;
+        (ac_word(e), on, false, Change::Extra(if on { "off".into() } else { e.clone() }))
+    });
+    // Those that have a mode for the night need no second switch for it.
+    let own = a.switches.iter().filter(|(s, _)| *s != Switch::Sleep || !a.extras.iter().any(|e| e == "sleep")).map(|&(s, on)| {
+        let name = match s {
+            Switch::Sleep => tr("Good sleep"),
+            Switch::Clean => tr("Auto clean"),
+            Switch::Sensor => tr("Always-on sensor"),
+            Switch::Light => tr("Lighting"),
+            Switch::Beep => tr("Beep"),
+            Switch::Ion => tr("Air purifier"),
+        };
+        (name.to_string(), on, !matches!(s, Switch::Sleep | Switch::Ion), Change::Set(s, !on))
+    });
+    extras.chain(own).collect()
+}
+const AC_ROW: f32 = 68.0;
+const AC_SWITCH: f32 = 50.0;
+fn ac_rest(a: &Ac) -> f32 {
+    let n = ac_switches(a).len().div_ceil(2);
+    ac_rows(a).len() as f32 * AC_ROW + if n > 0 { 12.0 + n as f32 * AC_SWITCH } else { 0.0 }
+}
+fn ac_height(st: &State) -> f32 {
+    let Some(a) = st.ac.as_ref() else { return PAD * 2.0 + 30.0 + 150.0 };
+    PAD * 2.0 + 30.0 + 96.0 + ac_rest(a) + if matches!(st.ac_tie, Tie::Bad(_)) { 28.0 } else { 0.0 }
+}
+fn climate(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let name = st.ac.as_ref().map_or("", |x| x.name.as_str());
+    let mut head = rect(a.x, a.y, a.w - 34.0, a.h);
+    title(ui, &mut head, if name.is_empty() { tr("Air conditioner") } else { name }, "");
+    a.cut_top(30.0);
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Climate)));
+    let Some(x) = &st.ac else {
+        let foot = a.cut_bottom(36.0);
+        ui.empty(a, g::THERMOMETER, ac_says(st.ac_tie), "SmartThings");
+        ui.button(foot, None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Climate)));
+        return;
+    };
+    if matches!(st.ac_tie, Tie::Bad(_)) {
+        ui.text(ac_says(st.ac_tie), a.cut_top(20.0), 12.5, 400, c.warn);
+        a.cut_top(8.0);
+    }
+    let r = a.cut_top(96.0);
+    ui.card(r);
+    let mut q = r.inset(16.0, 0.0);
+    let power = q.cut_left(48.0).center(48.0, 48.0);
+    ui.p.fill(power, 24.0, if x.on { c.accent } else { c.track });
+    ui.p.icon(g::POWER, power, 20.0, if x.on { c.on_accent } else { c.dim });
+    ui.spot(power, tr("Power"), 24.0, Act::Ac(Change::Power(!x.on))).role = Role::Toggle(x.on);
+    q.cut_left(18.0);
+    for (glyph, label, by) in [(g::ADD, tr("Warmer"), 1.0), (g::MINUS, tr("Cooler"), -1.0)] {
+        let b = q.cut_right(42.0).center(42.0, 42.0);
+        q.cut_right(8.0);
+        let to = x.next(by);
+        ui.p.fill(b, 21.0, c.track);
+        ui.p.icon(glyph, b, 15.0, if to.is_some() { c.text } else { c.faint });
+        if let Some(t) = to {
+            ui.spot(b, label, 21.0, Act::Ac(Change::Target(t)));
+        }
+    }
+    let t = x.target.map_or("–".into(), ac_degrees);
+    ui.text(&t, rect(q.x, q.cy() - 33.0, q.w, 42.0), 34.0, 600, if x.on { c.text } else { c.dim });
+    ui.text(&ac_line(st), rect(q.x, q.cy() + 13.0, q.w, 18.0), 12.5, 400, c.dim);
+    ui.out.body = Some((a, ac_rest(x)));
+}
+fn climate_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(x) = &st.ac else { return };
+    for (label, all, now, to) in ac_rows(x) {
+        a.cut_top(10.0);
+        ui.text(label, a.cut_top(20.0), 12.5, 600, c.dim);
+        a.cut_top(2.0);
+        // A mode switches it on; the rest needs it to be on.
+        let works = x.on || label == tr("Mode");
+        let items: Vec<_> = all.into_iter().map(|m| (ac_word(m), x.on && m == now, if works { Act::Ac(to(m.clone())) } else { Act::None })).collect();
+        ui.segments(a.cut_top(36.0), &items);
+    }
+    a.cut_top(12.0);
+    for two in ac_switches(x).chunks(2) {
+        for ((name, on, always, to), r) in two.iter().zip(a.cut_top(AC_SWITCH).columns(2, 8.0)) {
+            let r = rect(r.x, r.y, r.w, r.h - 8.0);
+            let works = x.on || *always;
+            let on = *on && works;
+            ui.card(r);
+            ui.text(name, rect(r.x + 13.0, r.y, r.w - 72.0, r.h), 13.0, 400, if works { c.text } else { c.faint });
+            ui.toggle(r, 12.0, 16.0, on, name, if works { Act::Ac(to.clone()) } else { Act::None });
+        }
+    }
+}
+
 /// A preview represents the whole app. Never guess between two sessions or use the current player as a fallback.
 fn preview_player<'a>(st: &'a State, id: &str) -> Option<&'a Player> {
     if !st.cfg.home.media || st.players.is_empty() {
@@ -525,6 +702,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::Ac) {
+        return climate_body(ui, a);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

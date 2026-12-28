@@ -204,6 +204,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "ac-off" => {
+            if let Some(a) = &mut st.ac {
+                a.on = false;
+            }
+            What::Widget(Island::Ac)
+        }
+        "ac-expired" => {
+            st.ac_tie = crate::climate::Tie::Bad(crate::climate::Trouble::Key);
+            What::Widget(Island::Ac)
+        }
+        "ac-new" => {
+            (st.ac, st.ac_tie) = (None, crate::climate::Tie::Off);
+            What::Widget(Island::Ac)
+        }
+        "ac-setup" => {
+            (st.ac, st.ac_tie) = (None, crate::climate::Tie::Off);
+            What::Settings(Page::Climate)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -489,7 +507,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::Ac, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -665,6 +683,31 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
+    let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    st.ac_tie = crate::climate::Tie::Good;
+    st.ac = Some(smooth_core::ac::Ac {
+        name: "Bedroom".into(),
+        on: true,
+        mode: "cool".into(),
+        modes: words("auto cool dry wind heat"),
+        target: Some(23.0),
+        min: 16.0,
+        max: 30.0,
+        step: 1.0,
+        room: Some(26.5),
+        fan: "low".into(),
+        fans: words("auto low medium high turbo"),
+        extra: "off".into(),
+        extras: words("off windFree speed quiet"),
+        swing: "vertical".into(),
+        swings: words("fixed vertical horizontal all"),
+        switches: {
+            use smooth_core::ac::Switch::*;
+            vec![(Sleep, false), (Clean, false), (Sensor, false), (Light, true), (Beep, false)]
+        },
+        humidity: Some(58.0),
+        fahrenheit: false,
+    });
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
