@@ -417,6 +417,10 @@ impl App {
                 // Several clicks on the temperature are one change.
                 self.later(Tick::AcSend, 600);
             }
+            Act::AcPlan(p) => {
+                self.plan(p);
+                self.dirty |= topic::AC | topic::EDIT;
+            }
             Act::AcForget => {
                 let _ = self.to.ac.send(Ask::Forget);
                 self.ac_changes.clear();
@@ -639,7 +643,53 @@ impl App {
                 }
             }
             Field::AcKey => {}
+            Field::AcOnAt | Field::AcOffAt => self.plan(PlanAct::Save),
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+        }
+    }
+    fn plan(&mut self, p: PlanAct) {
+        use smooth_core::ac::{Change, Draft};
+        let offset = self.st.offset();
+        let Some(ac) = &self.st.ac else { return };
+        match p {
+            PlanAct::New => self.st.ac_draft = Some(Draft::new(ac)),
+            PlanAct::Edit(id) => self.st.ac_draft = ac.plans.iter().find(|p| p.id == id).map(|p| Draft::of(p, ac, offset)),
+            PlanAct::Draft(f) => {
+                if let Some(d) = &mut self.st.ac_draft {
+                    f(d);
+                }
+                return;
+            }
+            PlanAct::Cancel => self.st.ac_draft = None,
+            PlanAct::Save => {
+                let Some(mut d) = self.st.ac_draft.clone() else { return };
+                for (f, on, at) in [(Field::AcOnAt, d.on, &mut d.on_at), (Field::AcOffAt, d.off, &mut d.off_at)] {
+                    let text = self.st.draft(f).trim().to_string();
+                    if !on {
+                        continue;
+                    }
+                    match hhmm(&text) {
+                        Some(m) => *at = m,
+                        None => return self.say(tr("The time is not valid"), &text),
+                    }
+                }
+                let steps = d.steps(util::now(), offset);
+                let change = match d.id {
+                    Some(id) => Change::Edit(id, steps),
+                    None => Change::Add(steps),
+                };
+                self.st.ac_draft = None;
+                let at = self.keyboard();
+                self.act(Act::Ac(change), at);
+            }
+        }
+        // The times are written in fields, so they start with what the draft holds.
+        let times = self.st.ac_draft.as_ref().map(|d| [(Field::AcOnAt, d.on_at), (Field::AcOffAt, d.off_at)]);
+        for (f, m) in times.into_iter().flatten() {
+            self.st.drafts.insert(f, TextBox::new(&format!("{:02}:{:02}", m / 60, m % 60)));
+        }
+        if self.st.ac_draft.is_none() {
+            self.st.drafts.retain(|f, _| !matches!(f, Field::AcOnAt | Field::AcOffAt));
         }
     }
     fn ac_connect(&mut self, ask: Ask, tie: Tie) {
@@ -690,5 +740,30 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// `7:30`, `07:30`, `0730` or `7`: minutes after midnight.
+fn hhmm(s: &str) -> Option<i64> {
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    let (h, m): (i64, i64) = match (s.split_once([':', 'h', '.']), digits.len()) {
+        (Some((h, m)), _) => (h.trim().parse().ok()?, if m.trim().is_empty() { 0 } else { m.trim().parse().ok()? }),
+        (None, 1 | 2) => (digits.parse().ok()?, 0),
+        (None, 3 | 4) => (digits[..digits.len() - 2].parse().ok()?, digits[digits.len() - 2..].parse().ok()?),
+        _ => return None,
+    };
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+#[cfg(test)]
+mod times {
+    #[test]
+    fn times_are_read_the_way_people_write_them() {
+        for (s, m) in [("7:30", 450), ("07:30", 450), ("0730", 450), ("7", 420), ("22h", 1320), ("22h15", 1335), ("23.5", 1385)] {
+            assert_eq!(super::hhmm(s), Some(m), "{s}");
+        }
+        for s in ["", "25:00", "7:60", "abc", "12345"] {
+            assert_eq!(super::hhmm(s), None, "{s}");
+        }
     }
 }

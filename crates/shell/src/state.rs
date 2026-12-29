@@ -121,6 +121,9 @@ pub enum Field {
     AcKey,
     AcClient,
     AcSecret,
+    /// When a schedule switches it on, and off.
+    AcOnAt,
+    AcOffAt,
 }
 impl Field {
     /// Shown as dots, never copied out, and forgotten when the panel closes.
@@ -157,6 +160,16 @@ pub enum Claude {
     Off,
     App,
     Code,
+}
+
+/// Writing a schedule for the air conditioner.
+#[derive(Clone)]
+pub enum PlanAct {
+    New,
+    Edit(String),
+    Draft(Rc<dyn Fn(&mut smooth_core::ac::Draft)>),
+    Save,
+    Cancel,
 }
 
 /// What happens when something is clicked.
@@ -243,6 +256,7 @@ pub enum Act {
     /// Tell the air conditioner.
     Ac(smooth_core::ac::Change),
     AcForget,
+    AcPlan(PlanAct),
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -425,6 +439,8 @@ pub struct State {
     pub ac: Option<smooth_core::ac::Ac>,
     pub ac_tie: crate::climate::Tie,
     pub ac_units: Vec<smooth_core::ac::Unit>,
+    /// A schedule being written.
+    pub ac_draft: Option<smooth_core::ac::Draft>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -513,6 +529,7 @@ impl State {
             ac: None,
             ac_tie: Default::default(),
             ac_units: vec![],
+            ac_draft: None,
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
@@ -546,6 +563,11 @@ impl State {
             Clock::H24 => true,
             Clock::H12 => false,
         }
+    }
+    /// Seconds to add to UTC for the user's clock, to the quarter hour.
+    pub fn offset(&self) -> i64 {
+        let o = self.now - smooth_platform::util::now();
+        (o as f64 / 900.0).round() as i64 * 900
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())

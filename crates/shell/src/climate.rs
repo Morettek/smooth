@@ -121,7 +121,14 @@ impl Worker {
                 Ok(Ask::Read(_)) if again.is_some() => {}
                 Ok(Ask::Read(turn)) => self.tell(turn),
                 Ok(Ask::Do(turn, all)) => match self.send(&all) {
-                    Ok(()) => again = Some((turn, Instant::now() + SETTLE)),
+                    Ok(()) => {
+                        if all.iter().any(Change::plan) {
+                            // The unit takes a moment to have it.
+                            std::thread::sleep(Duration::from_millis(1500));
+                            let _ = self.refresh();
+                        }
+                        again = Some((turn, Instant::now() + SETTLE));
+                    }
                     Err(e) => self.say(turn, Err(e)),
                 },
                 Ok(Ask::Key(key)) => {
@@ -171,6 +178,10 @@ impl Worker {
     fn send(&mut self, all: &[Change]) -> Result<(), Trouble> {
         let u = self.which()?;
         self.ask("POST", &format!("{API}/{}/commands", u.id), Some(&ac::commands(all))).map(drop)
+    }
+    fn refresh(&mut self) -> Result<(), Trouble> {
+        let u = self.which()?;
+        self.ask("POST", &format!("{API}/{}/commands", u.id), Some(&ac::refresh())).map(drop)
     }
     fn which(&mut self) -> Result<Unit, Trouble> {
         if self.units.is_empty() {

@@ -162,6 +162,15 @@ impl List<'_, '_, '_> {
             }
         }
     }
+    /// A schedule: click it to change it, switch it off for a while, or delete it.
+    fn plan(&mut self, title: &str, sub: &str, on: bool, edit: Act, switch: Act, delete: Act) {
+        let Some(r) = self.card(title, sub, 44.0 + 44.0) else { return };
+        let controls = 42.0 + 44.0 + ROW_PAD;
+        self.ui.spot(rect(r.x, r.y, r.w - controls, r.h), &format!("{title}, {sub}"), ROW_RADIUS, edit);
+        let bin = rect(r.right() - ROW_PAD - 42.0 - 40.0, r.cy() - 16.0, 32.0, 32.0);
+        self.ui.icon_button(bin, g::DELETE, tr("Delete"), delete).detail = title.into();
+        self.ui.toggle(rect(r.right() - ROW_PAD - 50.0, r.y, ROW_PAD + 50.0, r.h), ROW_PAD, ROW_RADIUS, on, title, switch);
+    }
     fn note(&mut self, s: &str) {
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
@@ -484,6 +493,9 @@ fn rows(l: &mut List, p: Page) {
                 l.field("Client ID", "", Field::AcClient, "");
                 l.field("Client secret", tr("Paste it and press Enter"), Field::AcSecret, "");
             }
+            if let Some(ac) = st.ac.as_ref().filter(|a| a.plan_room > 0 && tie == Tie::Good) {
+                schedules(l, st, ac);
+            }
             l.section(tr("Bar"));
             let on = cfg.bar.order.contains(&Island::Ac);
             l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ac) } else { c.bar.order.push(Island::Ac) })));
@@ -558,4 +570,72 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+/// The schedules the air conditioner keeps, and the one being written.
+fn schedules(l: &mut List, st: &State, ac: &smooth_core::ac::Ac) {
+    use super::widgets::{ac_degrees, ac_word, plan_words};
+    use smooth_core::ac::Change;
+    l.section(tr("Schedules"));
+    let offset = st.offset();
+    for p in &ac.plans {
+        let (title, sub) = plan_words(st, p, offset);
+        let (edit, del) = (Act::AcPlan(PlanAct::Edit(p.id.clone())), Act::Ac(Change::Delete(p.id.clone())));
+        l.plan(&title, &sub, p.enabled, edit, Act::Ac(Change::Enable(p.id.clone(), !p.enabled)), del);
+    }
+    let draft = |f: fn(&mut smooth_core::ac::Draft)| Act::AcPlan(PlanAct::Draft(Rc::new(f)));
+    let Some(d) = &st.ac_draft else {
+        if ac.plans.len() < ac.plan_room {
+            l.button(tr("New schedule"), "", tr("New"), Act::AcPlan(PlanAct::New));
+        }
+        l.note(tr("Kept by the air conditioner: it runs with the computer off and shows in the SmartThings app."));
+        return;
+    };
+    l.section(if d.id.is_some() { tr("Change schedule") } else { tr("New schedule") });
+    l.choose(
+        tr("Action"),
+        "",
+        &[
+            (tr("Turn on").to_string(), d.on && !d.off, draft(|d| (d.on, d.off) = (true, false))),
+            (tr("Turn off").to_string(), d.off && !d.on, draft(|d| (d.on, d.off) = (false, true))),
+            (tr("Both").to_string(), d.on && d.off, draft(|d| (d.on, d.off) = (true, true))),
+        ],
+    );
+    if d.on {
+        l.field(tr("Turns on at"), "", Field::AcOnAt, "07:30");
+    }
+    if d.off {
+        l.field(tr("Turns off at"), "", Field::AcOffAt, "08:00");
+    }
+    let days: Vec<_> = (0..7)
+        .map(|i| {
+            let act = Act::AcPlan(PlanAct::Draft(Rc::new(move |d: &mut smooth_core::ac::Draft| d.days[i] ^= true)));
+            (smooth_core::i18n::weekday_short(i).trim_end_matches('.').to_string(), d.days[i], act)
+        })
+        .collect();
+    l.choose(tr("Days"), tr("None: only once"), &days);
+    if d.on {
+        let pick = |all: &[String], now: &str, set: fn(&mut smooth_core::ac::Draft, String)| -> Vec<(String, bool, Act)> {
+            let set = Rc::new(set);
+            all.iter()
+                .filter(|m| !m.ends_with("Clean"))
+                .take(6)
+                .map(|m| {
+                    let (m2, set) = (m.clone(), set.clone());
+                    (ac_word(m), m == now, Act::AcPlan(PlanAct::Draft(Rc::new(move |d: &mut smooth_core::ac::Draft| set(d, m2.clone())))))
+                })
+                .collect()
+        };
+        if ac.modes.len() > 1 {
+            l.choose(tr("Mode"), "", &pick(&ac.modes, &d.mode, |d, m| d.mode = m));
+        }
+        let (min, max, step) = (ac.min, ac.max, ac.step);
+        let by = move |k: f32| Act::AcPlan(PlanAct::Draft(Rc::new(move |d: &mut smooth_core::ac::Draft| d.target = (d.target + k * step).clamp(min, max))));
+        l.choose(tr("Temperature"), &ac_degrees(d.target), &[("–".into(), false, by(-1.0)), ("+".into(), false, by(1.0))]);
+        if ac.fans.len() > 1 {
+            l.choose(tr("Fan speed"), "", &pick(&ac.fans, &d.fan, |d, f| d.fan = f));
+        }
+    }
+    l.button(if d.id.is_some() { tr("Change schedule") } else { tr("New schedule") }, "", tr("Save"), Act::AcPlan(PlanAct::Save));
+    l.button(tr("Cancel"), "", tr("Cancel"), Act::AcPlan(PlanAct::Cancel));
 }

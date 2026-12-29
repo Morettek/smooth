@@ -218,6 +218,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.ac, st.ac_tie) = (None, crate::climate::Tie::Off);
             What::Widget(Island::Ac)
         }
+        "ac-plan" => {
+            let d = st.ac.as_ref().map(smooth_core::ac::Draft::new);
+            if let Some(d) = &d {
+                st.drafts.insert(Field::AcOnAt, smooth_core::edit::TextBox::new(&format!("{:02}:{:02}", d.on_at / 60, d.on_at % 60)));
+            }
+            st.ac_draft = d.map(|d| smooth_core::ac::Draft { days: [true, true, true, true, true, false, false], ..d });
+            What::Settings(Page::Climate)
+        }
+        "ac-plans" => What::Settings(Page::Climate),
         "ac-setup" => {
             (st.ac, st.ac_tie) = (None, crate::climate::Tie::Off);
             What::Settings(Page::Climate)
@@ -706,6 +715,18 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             vec![(Sleep, false), (Clean, false), (Sensor, false), (Light, true), (Beep, false)]
         },
         humidity: Some(58.0),
+        plans: {
+            use smooth_core::ac::{Plan, Start, Step};
+            // Times on the pictures' clock, whatever the clock of the machine drawing them says.
+            let at = |minutes: i64| smooth_platform::util::now() - st.now + smooth_core::date::Date::of(st.now).at(minutes);
+            let weekdays = [true, true, true, true, true, false, false];
+            let start = Start { mode: "cool".into(), target: Some(22.0), fan: "auto".into() };
+            vec![
+                Plan { id: "0".into(), enabled: true, steps: vec![Step { at: at(17 * 60 + 30), days: weekdays, start: Some(start) }, Step { at: at(23 * 60), days: weekdays, start: None }] },
+                Plan { id: "1".into(), enabled: false, steps: vec![Step { at: at(6 * 60), days: [false; 7], start: None }] },
+            ]
+        },
+        plan_room: 10,
         fahrenheit: false,
     });
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };

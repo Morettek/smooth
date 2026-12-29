@@ -1,4 +1,5 @@
 //! An air conditioner on SmartThings: what the service says about it, and what to tell it.
+use crate::date::{self, Date, DAY};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -34,6 +35,123 @@ pub struct Ac {
     pub humidity: Option<f32>,
     /// Degrees Fahrenheit instead of Celsius.
     pub fahrenheit: bool,
+    /// Schedules the unit keeps, and how many it can keep. 0: it keeps none.
+    pub plans: Vec<Plan>,
+    pub plan_room: usize,
+}
+
+/// A schedule kept by the unit itself: it runs with the computer off, and the SmartThings app shows it too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub id: String,
+    pub enabled: bool,
+    pub steps: Vec<Step>,
+}
+
+/// One moment of a schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// The first time it happens, in seconds since 1970 on the unit's clock, which is UTC.
+    pub at: i64,
+    /// The days it repeats on, Monday first. None: it happens once.
+    pub days: [bool; 7],
+    /// What it starts with, or nothing when this step switches it off.
+    pub start: Option<Start>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    pub mode: String,
+    pub target: Option<f32>,
+    pub fan: String,
+}
+
+/// The names of the days at the service, Monday first like [`Date::weekday`].
+const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const RESERVATION: &str = "samsungce.airConditionerReservation";
+
+/// A schedule being written: what to do, when, and how to start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    /// The schedule it changes; a new one when there is none.
+    pub id: Option<String>,
+    pub on: bool,
+    pub off: bool,
+    /// Minutes after midnight on the user's clock.
+    pub on_at: i64,
+    pub off_at: i64,
+    pub days: [bool; 7],
+    pub mode: String,
+    pub target: f32,
+    pub fan: String,
+}
+
+impl Draft {
+    /// A new one, starting the way the unit runs now.
+    pub fn new(ac: &Ac) -> Self {
+        let pick = |now: &str, all: &[String], or: &str| if all.iter().any(|x| x == now) { now.to_string() } else { all.first().map_or(or.into(), Clone::clone) };
+        Self {
+            id: None,
+            on: true,
+            off: false,
+            on_at: 7 * 60,
+            off_at: 8 * 60,
+            days: [false; 7],
+            mode: pick(&ac.mode, &ac.modes, "cool"),
+            target: ac.target.unwrap_or(23.0),
+            fan: pick(&ac.fan, &ac.fans, "auto"),
+        }
+    }
+    /// One that is there, to be changed. `offset` turns the unit's clock into the user's.
+    pub fn of(plan: &Plan, ac: &Ac, offset: i64) -> Self {
+        let mut d = Self::new(ac);
+        d.id = Some(plan.id.clone());
+        d.on = false;
+        for s in &plan.steps {
+            d.days = s.days;
+            let at = date::minutes(s.at + offset);
+            match &s.start {
+                Some(start) => {
+                    (d.on, d.on_at) = (true, at);
+                    d.mode.clone_from(&start.mode);
+                    d.fan.clone_from(&start.fan);
+                    d.target = start.target.unwrap_or(d.target);
+                }
+                None => (d.off, d.off_at) = (true, at),
+            }
+        }
+        d
+    }
+    /// The steps to keep, each the first time it comes after `now`. Times in UTC; `offset` is the user's clock.
+    pub fn steps(&self, now: i64, offset: i64) -> Vec<Step> {
+        let start = Start { mode: self.mode.clone(), target: Some(self.target), fan: self.fan.clone() };
+        let on = self.on.then(|| Step { at: first(now, offset, self.on_at, self.days), days: self.days, start: Some(start) });
+        let off = self.off.then(|| Step { at: first(now, offset, self.off_at, self.days), days: self.days, start: None });
+        on.into_iter().chain(off).collect()
+    }
+}
+
+/// The first moment after `now`, in UTC, that is `minutes` after midnight on the user's clock and on one of `days`,
+/// or on any day when there are none.
+pub fn first(now: i64, offset: i64, minutes: i64, days: [bool; 7]) -> i64 {
+    let here = now + offset;
+    let today = Date::of(here);
+    let any = !days.contains(&true);
+    (0..8).map(|i| today.add(i)).find(|d| d.at(minutes) > here && (any || days[d.weekday()])).unwrap_or(today.add(1)).at(minutes) - offset
+}
+
+/// When a schedule acts next, on the user's clock, and whether it switches on then.
+pub fn next(plans: &[Plan], now: i64, offset: i64) -> Option<(i64, bool)> {
+    let steps = plans.iter().filter(|p| p.enabled).flat_map(|p| &p.steps);
+    let when = |s: &Step| {
+        let once = !s.days.contains(&true);
+        if once {
+            (s.at > now).then_some(s.at)
+        } else {
+            Some(first(now, offset, date::minutes(s.at + offset), s.days))
+        }
+    };
+    steps.filter_map(|s| Some((when(s)? + offset, s.start.is_some()))).min()
 }
 
 /// Something that is only on or off.
@@ -62,6 +180,12 @@ pub enum Change {
     Extra(String),
     Swing(String),
     Set(Switch, bool),
+    /// A new schedule.
+    Add(Vec<Step>),
+    /// A schedule that is there, with new steps.
+    Edit(String, Vec<Step>),
+    Delete(String),
+    Enable(String, bool),
 }
 
 /// What is needed to ask: a key that lasts a day, or an app of one's own that gets new ones by itself.
@@ -162,7 +286,95 @@ pub fn status(text: &str, name: &str) -> Option<Ac> {
         extra: word("custom.airConditionerOptionalMode", "acOptionalMode"),
         extras: words("custom.airConditionerOptionalMode", "supportedAcOptionalMode"),
         fahrenheit,
+        plans: if absent.contains(&RESERVATION) { vec![] } else { at(RESERVATION, "reservations").as_array().into_iter().flatten().filter_map(plan).collect() },
+        plan_room: if absent.contains(&RESERVATION) { 0 } else { at(RESERVATION, "maxNumberOfReservations").as_u64().unwrap_or(0) as usize },
     })
+}
+
+fn plan(v: &Value) -> Option<Plan> {
+    let steps = v["operations"].as_array()?.iter().filter_map(step).collect();
+    Some(Plan { id: v["id"].as_str()?.into(), enabled: v["enabled"].as_bool().unwrap_or(true), steps })
+}
+fn step(v: &Value) -> Option<Step> {
+    let at = parse_utc(v["triggerTime"].as_str()?)?;
+    let mut days = [false; 7];
+    for d in v["daysOfWeek"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(i) = DAYS.iter().position(|x| *x == d) {
+            days[i] = true;
+        }
+    }
+    let commands = v["commands"].as_array()?;
+    let find = |cap: &str| commands.iter().find(|c| c["capability"] == cap);
+    let arg = |cap: &str| find(cap).map(|c| &c["arguments"][0]);
+    let on = find("switch").is_some_and(|c| c["command"] == "on");
+    let start = on.then(|| Start {
+        mode: arg("airConditionerMode").and_then(Value::as_str).unwrap_or("").into(),
+        target: arg("thermostatCoolingSetpoint").and_then(Value::as_f64).map(|t| t as f32),
+        fan: arg("airConditionerFanMode").and_then(Value::as_str).unwrap_or("").into(),
+    });
+    Some(Step { at, days, start })
+}
+/// `2026-12-29T09:35:00Z`.
+fn parse_utc(s: &str) -> Option<i64> {
+    let day = Date::parse(s.get(..10)?)?;
+    let (h, m): (i64, i64) = (s.get(11..13)?.parse().ok()?, s.get(14..16)?.parse().ok()?);
+    (h < 24 && m < 60).then(|| day.at(h * 60 + m))
+}
+fn utc(at: i64) -> String {
+    let m = date::minutes(at);
+    format!("{}T{:02}:{:02}:00Z", Date::of(at.div_euclid(DAY) * DAY).key(), m / 60, m % 60)
+}
+/// The steps as the service writes them.
+fn operations(steps: &[Step]) -> Value {
+    let one = |cap: &str, command: &str, arg: Option<Value>| {
+        let mut c = json!({ "component": "main", "capability": cap, "command": command });
+        if let Some(a) = arg {
+            c["arguments"] = json!([a]);
+        }
+        c
+    };
+    let list: Vec<Value> = steps
+        .iter()
+        .map(|s| {
+            let commands = match &s.start {
+                // In the order the SmartThings app writes them.
+                Some(st) => {
+                    let mut c = vec![one("switch", "on", None)];
+                    if !st.mode.is_empty() {
+                        c.push(one("airConditionerMode", "setAirConditionerMode", Some(json!(st.mode))));
+                    }
+                    if !st.fan.is_empty() {
+                        c.push(one("airConditionerFanMode", "setFanMode", Some(json!(st.fan))));
+                    }
+                    if let Some(t) = st.target {
+                        c.push(one("thermostatCoolingSetpoint", "setCoolingSetpoint", Some(json!(t as f64))));
+                    }
+                    c
+                }
+                None => vec![one("switch", "off", None)],
+            };
+            let mut op = json!({ "triggerTime": utc(s.at), "commands": commands });
+            let days: Vec<&str> = DAYS.iter().zip(s.days).filter(|(_, on)| *on).map(|(d, _)| *d).collect();
+            if !days.is_empty() {
+                op["daysOfWeek"] = json!(days);
+            }
+            op
+        })
+        .collect();
+    json!(list)
+}
+
+impl Change {
+    /// Whether it is about the schedules.
+    pub fn plan(&self) -> bool {
+        matches!(self, Change::Add(_) | Change::Edit(..) | Change::Delete(_) | Change::Enable(..))
+    }
+}
+
+/// Asks the unit to tell everything again. The service keeps its own copy of the schedules and only learns that
+/// they changed this way.
+pub fn refresh() -> String {
+    json!({ "commands": [{ "component": "main", "capability": "refresh", "command": "refresh", "arguments": [] }] }).to_string()
 }
 
 impl Ac {
@@ -176,6 +388,11 @@ impl Ac {
             Change::Extra(e) => self.extra.clone_from(e),
             Change::Swing(s) => self.swing.clone_from(s),
             Change::Set(s, on) => self.switches.iter_mut().filter(|x| x.0 == *s).for_each(|x| x.1 = *on),
+            // A new one gets its name from the unit, so it shows once the unit has it.
+            Change::Add(_) => {}
+            Change::Edit(id, steps) => self.plans.iter_mut().filter(|p| p.id == *id).for_each(|p| p.steps.clone_from(steps)),
+            Change::Delete(id) => self.plans.retain(|p| p.id != *id),
+            Change::Enable(id, on) => self.plans.iter_mut().filter(|p| p.id == *id).for_each(|p| p.enabled = *on),
         }
     }
     pub fn swings(&self) -> bool {
@@ -201,6 +418,9 @@ impl Ac {
 pub fn queue(all: &mut Vec<Change>, new: Vec<Change>) {
     let same = |a: &Change, b: &Change| match (a, b) {
         (Change::Set(a, _), Change::Set(b, _)) => a == b,
+        (Change::Enable(a, _), Change::Enable(b, _)) => a == b,
+        // Each one about schedules counts.
+        (Change::Add(_) | Change::Edit(..) | Change::Delete(_), _) | (_, Change::Add(_) | Change::Edit(..) | Change::Delete(_)) => false,
         _ => std::mem::discriminant(a) == std::mem::discriminant(b),
     };
     for c in new {
@@ -236,6 +456,10 @@ pub fn commands(all: &[Change]) -> String {
                 }
             }
             Change::Extra(e) => one("custom.airConditionerOptionalMode", "setAcOptionalMode", vec![json!(e)]),
+            Change::Add(steps) => one(RESERVATION, "addReservation", vec![operations(steps), json!(true)]),
+            Change::Edit(id, steps) => one(RESERVATION, "updateReservation", vec![json!(id), operations(steps)]),
+            Change::Delete(id) => one(RESERVATION, "deleteReservations", vec![json!([id])]),
+            Change::Enable(id, on) => one(RESERVATION, if *on { "enableReservations" } else { "disableReservations" }, vec![json!([id])]),
         })
         .collect();
     json!({ "commands": list }).to_string()
@@ -299,6 +523,65 @@ mod tests {
         assert_eq!(all, [Change::Set(Switch::Light, true), Change::Set(Switch::Clean, true), Change::Swing("fixed".into())]);
         let v: Value = serde_json::from_str(&commands(&all)).unwrap();
         assert_eq!(v["commands"][0], json!({"component":"main","capability":"samsungce.airConditionerLighting","command":"setLightingLevel","arguments":["on"]}));
+    }
+    /// The two schedules made in the SmartThings app on a real unit: off at 9:35 UTC, then on at 9:36, cooling.
+    const PLANS: &str = r#"{"components":{"main":{"switch":{"switch":{"value":"on"}},
+        "samsungce.airConditionerReservation":{"maxNumberOfReservations":{"value":10},"reservations":{"value":[
+        {"id":"0","enabled":true,"operations":[{"triggerTime":"2026-12-29T09:35:00Z","commands":[{"component":"main","capability":"switch","command":"off"}]}]},
+        {"id":"1","enabled":true,"operations":[{"triggerTime":"2026-12-29T09:36:00Z","commands":[{"component":"main","capability":"switch","command":"on"},{"component":"main","capability":"airConditionerMode","command":"setAirConditionerMode","arguments":["cool"]},{"component":"main","capability":"airConditionerFanMode","command":"setFanMode","arguments":["auto"]},{"component":"main","capability":"thermostatCoolingSetpoint","command":"setCoolingSetpoint","arguments":[20.0]}]}]}]}}}}}"#;
+    const BRASILIA: i64 = -3 * 3600;
+
+    #[test]
+    fn reads_the_schedules_the_app_made() {
+        let a = status(PLANS, "").unwrap();
+        assert_eq!(a.plan_room, 10);
+        let at = Date::new(2026, 12, 29).at(9 * 60 + 35);
+        assert_eq!(a.plans[0], Plan { id: "0".into(), enabled: true, steps: vec![Step { at, days: [false; 7], start: None }] });
+        assert_eq!(a.plans[1].steps[0].start, Some(Start { mode: "cool".into(), target: Some(20.0), fan: "auto".into() }));
+        // What is written for them reads back the same.
+        let again: Value = serde_json::from_str(&commands(&[Change::Add(a.plans[1].steps.clone())])).unwrap();
+        let ops = &again["commands"][0]["arguments"][0];
+        assert_eq!(ops[0]["triggerTime"], "2026-12-29T09:36:00Z");
+        assert_eq!(step(&ops[0]).unwrap(), a.plans[1].steps[0]);
+        // Without the capability, or a model that lists it as absent, there are none.
+        assert_eq!(status(STATUS, "").unwrap().plan_room, 0);
+    }
+    #[test]
+    fn the_first_time_comes_after_now() {
+        // Tuesday 29 December 2026, 10:00 in Brasília.
+        let now = Date::new(2026, 12, 29).at(13 * 60);
+        assert_eq!(Date::new(2026, 12, 29).weekday(), 1);
+        // 7:30 has passed: tomorrow. 22:00 is still to come: today, which is the next day in UTC.
+        assert_eq!(first(now, BRASILIA, 7 * 60 + 30, [false; 7]), Date::new(2026, 12, 30).at(10 * 60 + 30));
+        assert_eq!(first(now, BRASILIA, 22 * 60, [false; 7]), Date::new(2026, 12, 30).at(60));
+        // Mondays only: next week.
+        let monday = [true, false, false, false, false, false, false];
+        assert_eq!(first(now, BRASILIA, 7 * 60 + 30, monday), Date::new(2027, 1, 4).at(10 * 60 + 30));
+    }
+    #[test]
+    fn a_draft_makes_the_steps_and_comes_back() {
+        let a = status(STATUS, "").unwrap();
+        let now = Date::new(2026, 12, 29).at(13 * 60);
+        let mut d = Draft::new(&a);
+        (d.off, d.off_at, d.days[0], d.days[2]) = (true, 23 * 60, true, true);
+        let steps = d.steps(now, BRASILIA);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].start.as_ref().unwrap().mode, "cool");
+        let plan = Plan { id: "3".into(), enabled: true, steps };
+        let back = Draft::of(&plan, &a, BRASILIA);
+        assert_eq!(back, Draft { id: Some("3".into()), ..d });
+        // The next thing it does is switch on, tomorrow, Wednesday, at 7.
+        assert_eq!(next(std::slice::from_ref(&plan), now, BRASILIA), Some((Date::new(2026, 12, 30).at(7 * 60), true)));
+        assert_eq!(next(&[Plan { enabled: false, ..plan }], now, BRASILIA), None);
+    }
+    #[test]
+    fn schedule_changes_are_not_merged() {
+        let mut all = vec![];
+        queue(&mut all, vec![Change::Delete("1".into()), Change::Delete("2".into()), Change::Enable("3".into(), false), Change::Enable("3".into(), true)]);
+        assert_eq!(all, [Change::Delete("1".into()), Change::Delete("2".into()), Change::Enable("3".into(), true)]);
+        let v: Value = serde_json::from_str(&commands(&all)).unwrap();
+        assert_eq!(v["commands"][0], json!({"component":"main","capability":RESERVATION,"command":"deleteReservations","arguments":[["1"]]}));
+        assert_eq!(v["commands"][2]["command"], "enableReservations");
     }
     #[test]
     fn finds_only_air_conditioners() {

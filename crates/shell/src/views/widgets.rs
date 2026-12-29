@@ -552,6 +552,38 @@ fn ac_switches(a: &Ac) -> Vec<(String, bool, bool, Change)> {
     });
     extras.chain(own).collect()
 }
+/// A schedule in words: when it acts, and on which days and how.
+pub fn plan_words(st: &State, p: &smooth_core::ac::Plan, offset: i64) -> (String, String) {
+    let at = |s: &smooth_core::ac::Step| st.clock(smooth_core::date::minutes(s.at + offset));
+    let title: Vec<String> = p.steps.iter().map(|s| if s.start.is_some() { tr("Turns on {}") } else { tr("Turns off {}") }.replace("{}", &at(s))).collect();
+    let mut sub = vec![];
+    if let Some(s) = p.steps.first() {
+        let picked: Vec<usize> = (0..7).filter(|i| s.days[*i]).collect();
+        sub.push(match picked.len() {
+            0 => {
+                let d = Date::of(s.at + offset);
+                format!("{} {}", weekday_short(d.weekday()).trim_end_matches('.'), d.d)
+            }
+            7 => tr("Every day").to_string(),
+            _ => picked.iter().map(|i| weekday_short(*i).trim_end_matches('.').to_string()).collect::<Vec<_>>().join(", "),
+        });
+    }
+    if let Some(start) = p.steps.iter().find_map(|s| s.start.as_ref()) {
+        let words = [ac_word(&start.mode), start.target.map(ac_degrees).unwrap_or_default(), ac_word(&start.fan)];
+        sub.push(words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    }
+    if !p.enabled {
+        sub.push(tr("Off").to_string());
+    }
+    (title.join(" · "), sub.join(" · "))
+}
+/// The next thing a schedule does, in words.
+fn ac_next(st: &State, a: &Ac) -> Option<String> {
+    let (at, on) = smooth_core::ac::next(&a.plans, utc(st), st.offset())?;
+    let d = Date::of(at);
+    let when = format!("{} {}", weekday_short(d.weekday()).trim_end_matches('.'), st.clock(smooth_core::date::minutes(at)));
+    Some(tr("Next schedule: {}").replace("{}", &if on { tr("Turns on {}") } else { tr("Turns off {}") }.replace("{}", &when)))
+}
 const AC_ROW: f32 = 68.0;
 const AC_SWITCH: f32 = 50.0;
 fn ac_rest(a: &Ac) -> f32 {
@@ -560,7 +592,8 @@ fn ac_rest(a: &Ac) -> f32 {
 }
 fn ac_height(st: &State) -> f32 {
     let Some(a) = st.ac.as_ref() else { return PAD * 2.0 + 30.0 + 150.0 };
-    PAD * 2.0 + 30.0 + 96.0 + ac_rest(a) + if matches!(st.ac_tie, Tie::Bad(_)) { 28.0 } else { 0.0 }
+    let next = if ac_next(st, a).is_some() { 26.0 } else { 0.0 };
+    PAD * 2.0 + 30.0 + 96.0 + next + ac_rest(a) + if matches!(st.ac_tie, Tie::Bad(_)) { 28.0 } else { 0.0 }
 }
 fn climate(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
@@ -601,6 +634,14 @@ fn climate(ui: &mut Ui, mut a: Rect) {
     let t = x.target.map_or("–".into(), ac_degrees);
     ui.text(&t, rect(q.x, q.cy() - 33.0, q.w, 42.0), 34.0, 600, if x.on { c.text } else { c.dim });
     ui.text(&ac_line(st), rect(q.x, q.cy() + 13.0, q.w, 18.0), 12.5, 400, c.dim);
+    if let Some(next) = ac_next(st, x) {
+        let r = a.cut_top(26.0);
+        let mut line = rect(r.x + 4.0, r.y + 8.0, r.w - 8.0, 18.0);
+        ui.p.icon(g::CLOCK, line.cut_left(16.0), 12.0, c.dim);
+        line.cut_left(6.0);
+        ui.text(&next, line, 12.5, 400, c.dim);
+        ui.spot(r, &next, 8.0, Act::Open(What::Settings(Page::Climate)));
+    }
     ui.out.body = Some((a, ac_rest(x)));
 }
 fn climate_body(ui: &mut Ui, mut a: Rect) {

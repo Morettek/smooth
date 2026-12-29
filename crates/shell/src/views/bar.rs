@@ -431,9 +431,29 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             match a {
                 Some(a) => {
                     // What it aims for, or how warm the room is while it rests.
+                    // While it runs, the temperature can be changed right here, without opening the panel.
+                    let step = |f: &mut Flow, glyph: char, label: &'static str, to: Option<f32>| {
+                        f.add(24.0, |ui, r| {
+                            let b = r.center(22.0, 22.0);
+                            ui.p.fill(b, 11.0, c.track);
+                            ui.p.icon(glyph, b, 10.0, if to.is_some() { c.text } else { c.faint });
+                            if let Some(t) = to {
+                                ui.spot(b, tr(label), 11.0, Act::Ac(smooth_core::ac::Change::Target(t)));
+                            }
+                        });
+                    };
+                    let adjust = a.on && a.target.is_some();
+                    if adjust {
+                        step(f, g::MINUS, "Cooler", a.next(-1.0));
+                        f.gap(5.0);
+                    }
                     if let Some(t) = if a.on { a.target.or(a.room) } else { a.room.or(a.target) } {
                         f.sized(&super::widgets::ac_degrees(t), "28°", 13.0, 600, c.text);
-                        f.gap(7.0);
+                        f.gap(if adjust { 5.0 } else { 7.0 });
+                    }
+                    if adjust {
+                        step(f, g::ADD, "Warmer", a.next(1.0));
+                        f.gap(8.0);
                     }
                     if a.on {
                         f.text(&super::widgets::ac_word(&a.mode), 12.5, 400, c.text);
