@@ -110,6 +110,8 @@ pub enum Msg {
     Here(u64, Option<(f64, f64)>),
     Events(u64, Vec<Event>),
     Github(u64, Vec<(Date, u8, u32)>),
+    // Air conditioner module.
+    Ac(crate::climate::Answer),
     Limits(Vec<Plan>, Found),
     /// One of the programs has answered, or a file with limits was written.
     MoreLimits,

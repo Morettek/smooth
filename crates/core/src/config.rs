@@ -227,6 +227,8 @@ pub enum Island {
     Tray,
     Desktops,
     ShowDesktop,
+    /// Air conditioner module.
+    Ac,
 }
 
 impl Island {
@@ -246,6 +248,7 @@ impl Island {
         Island::Tray,
         Island::Desktops,
         Island::ShowDesktop,
+        Island::Ac,
     ];
     /// Those that measure the computer.
     pub fn meter(self) -> bool {
@@ -333,6 +336,8 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub tools: Tools,
+    /// Air conditioner module.
+    pub climate: crate::ac::Climate,
 }
 
 /// Something of Windows another program can stand in for.
@@ -1383,6 +1388,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
+            climate: section(&t, "climate"),
         };
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {

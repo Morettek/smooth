@@ -14,6 +14,9 @@ use smooth_core::tasks::Aside;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
+// Air conditioner module.
+#[path = "ac_settings.rs"]
+mod ac_settings;
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
@@ -35,6 +38,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Climate => ac_settings::page(), // Air conditioner module.
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -328,6 +332,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Ac => ac_settings::name(), // Air conditioner module.
     }
 }
 
@@ -482,6 +487,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
+        Page::Climate => &[], // Air conditioner module.
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
     }
@@ -518,6 +524,7 @@ fn page_rows(l: &mut List, p: Page) {
         Page::Keys => keys(l),
         Page::Ai => ai(l),
         Page::Feeds => feeds(l),
+        Page::Climate => ac_settings::rows(l), // Air conditioner module.
         Page::Privacy => privacy(l),
         Page::About => about(l),
     }

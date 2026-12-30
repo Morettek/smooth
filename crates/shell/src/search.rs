@@ -204,6 +204,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    // Air conditioner module.
+    if st.climate.tie != crate::climate::Tie::Off {
+        let name = smooth_core::ac::t("Air conditioner");
+        if let Some(s) = score(name).max(score("Air conditioner")) {
+            v.push(hit(name, smooth_core::APP, IconRef::Glyph(crate::climate::THERMOMETER), tr("Command"), Act::Open(What::Widget(smooth_core::config::Island::Ac)), s - 30));
+        }
+    }
     // "Windows recovery" is the page "Recovery", while "Windows Update" has it in its name.
     let bare = q.get(..8).filter(|w| w.eq_ignore_ascii_case("windows ")).map(|w| q[w.len()..].trim_start());
     for (name, also, url, glyph) in PAGES {
