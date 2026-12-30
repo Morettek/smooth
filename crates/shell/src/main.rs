@@ -2,6 +2,7 @@
 mod acts;
 mod app;
 mod ask;
+mod climate; // Air conditioner module.
 mod clips;
 mod drop;
 mod guard;

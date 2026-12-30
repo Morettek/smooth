@@ -10,6 +10,9 @@ use crate::ui::g;
 use crate::update::Answer;
 use crate::views::{self, bar, topic};
 use crate::win::{self, Call, Ev};
+// Air conditioner module.
+#[path = "ac_app.rs"]
+mod ac_app;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
@@ -124,6 +127,8 @@ pub enum Tick {
     Agents,
     /// Has somebody else changed the settings file?
     Reread,
+    // Air conditioner module.
+    Ac(crate::climate::AcTick),
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -237,6 +242,8 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
     pub clips: Sender<()>,
+    // Air conditioner module.
+    pub ac: Sender<crate::climate::Ask>,
     pub loader: Loader,
 }
 impl Services {
@@ -365,6 +372,8 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
+    // Air conditioner module.
+    ac: crate::climate::Pending,
     /// How often in a row not everything could be painted.
     unpainted: u32,
     /// What the pill of an upright bar has said last, see `State::pill_news`.
@@ -467,6 +476,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            ac: crate::climate::start(&link), // Air conditioner module.
             loader: Loader::new(&link),
         };
         let writer = {
@@ -541,6 +551,7 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
+            ac: Default::default(), // Air conditioner module.
             unpainted: 0,
             told: None,
             tray_click: None,
@@ -600,6 +611,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.ac_start(); // Air conditioner module.
         a.look_at_keyboard();
         a.look_for_drives();
         a.arrived();
@@ -1104,6 +1116,7 @@ impl App {
                     self.after(Tick::Github, minutes * 60_000);
                 }
             }
+            Tick::Ac(t) => self.ac_tick(t), // Air conditioner module.
             Tick::Limits => {
                 let by = match self.panel() {
                     Some(What::Widget(Island::Ai) | What::Settings(Page::Ai)) => Audience::Panel,
@@ -1248,6 +1261,7 @@ impl App {
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
                     self.later(t, 8000);
                 }
+                self.ac_resumed(); // Air conditioner module.
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.device_came(3000);
                 self.power();
@@ -1876,6 +1890,7 @@ impl App {
                     self.dirty |= topic::GITHUB;
                 }
             }
+            Msg::Ac(a) => self.ac_heard(a), // Air conditioner module.
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
@@ -2827,6 +2842,7 @@ impl App {
             What::Weather => self.st.forecast = 0,
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ac) => self.ac_opened(), // Air conditioner module.
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2916,6 +2932,7 @@ impl App {
         (self.st.wifi_ask, self.st.wifi_open, self.st.wifi_forget) = (None, None, None);
         self.st.wifi_show = false;
         self.st.drafts.remove(&Field::WifiPassword);
+        self.ac_forget_secrets(); // Air conditioner module.
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
@@ -3591,6 +3608,7 @@ impl App {
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
+        self.ac_config(&was, &now); // Air conditioner module.
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             jobs::GITHUB.next();

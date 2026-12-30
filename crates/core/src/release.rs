@@ -4,7 +4,11 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "fursonek/smooth";
+pub const REPO: &str = match option_env!("SMOOTH_REPO") {
+    // Air conditioner module: its builds look for new versions where they are published.
+    Some(r) => r,
+    None => "fursonek/smooth",
+};
 /// The file of a release that is the program, for this processor. Older copies know the first name only.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "smooth-arm64.exe" } else { "smooth.exe" };
 /// Nothing this program has a reason to be bigger than.

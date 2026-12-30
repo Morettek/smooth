@@ -143,6 +143,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
+        n if n == "ac" || n.starts_with("ac-") => return crate::climate::scenes::pick(st, n), // Air conditioner module.
         "bar" => return Some(vec![]),
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;

@@ -144,12 +144,29 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    // Air conditioner module.
+    Climate,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Climate,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +202,8 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    // Air conditioner module.
+    Ac(crate::climate::AcField),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,6 +415,8 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     Update,
+    // Air conditioner module.
+    Ac(crate::climate::AcAct),
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -733,6 +754,8 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
+    // Air conditioner module.
+    pub climate: crate::climate::View,
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
@@ -934,6 +957,7 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
+            climate: Default::default(), // Air conditioner module.
             update: Update::default(),
             desktops: Default::default(),
             desks: Default::default(),
@@ -1032,7 +1056,8 @@ impl State {
     }
     /// Whether dots stand for what is typed here.
     pub fn masked(&self, f: Field) -> bool {
-        f == Field::WifiPassword && !self.wifi_show
+        f == Field::WifiPassword && !self.wifi_show || crate::climate::secret(f)
+        // Air conditioner module.
     }
     /// The time at `secs` as the bar shows it.
     pub fn bar_clock(&self, secs: i64) -> String {

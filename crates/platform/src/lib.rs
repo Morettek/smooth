@@ -2,6 +2,8 @@
 //!
 //! Slow or blocking calls run on worker threads and report back through a `Post` closure.
 //! Nothing here knows about the interface.
+// Air conditioner module.
+pub mod ac_net;
 pub mod agents;
 pub mod apps;
 pub mod ask;

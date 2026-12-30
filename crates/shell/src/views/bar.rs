@@ -16,6 +16,9 @@ use smooth_core::{rect, Rect};
 use smooth_platform::media::Cmd;
 use smooth_platform::stats::{Disk, Gpu};
 use smooth_platform::tray::Pace;
+// Air conditioner module.
+#[path = "ac_bar.rs"]
+mod ac_bar;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -225,6 +228,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             all.join(comma())
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Ac => ac_bar::detail(st), // Air conditioner module.
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -259,6 +263,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Ac => Some((ac_bar::name().into(), Act::Toggle(What::Widget(i)))), // Air conditioner module.
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
     }
@@ -907,6 +912,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             f.gap(4.0);
         }
+        Island::Ac => ac_bar::island(f, st), // Air conditioner module.
         Island::Github => {
             let (today, week) = week(st, day);
             f.icon(g::CODE, 14.0, c.dim);

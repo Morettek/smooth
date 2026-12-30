@@ -1,4 +1,6 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
+// Air conditioner module.
+pub mod ac;
 pub mod agents;
 pub mod applist;
 pub mod banner;
