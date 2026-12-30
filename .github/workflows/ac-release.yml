@@ -1,0 +1,176 @@
+# Air conditioner module: each new version of Smooth, with the module on it, as a release of this repository.
+# The module is the branch `smooth-ar`: an official version, and the commits of the air conditioner on top of it.
+# See AR-CONDICIONADO.md on that branch.
+name: ac-release
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      again:
+        description: Publish the newest version again, with what the module has now
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: [".github/workflows/ac-release.yml"]
+
+permissions: {}
+
+concurrency:
+  group: ac-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/fursonek/smooth.git
+  MODULE: smooth-ar
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.n.outputs.tag }}
+      needed: ${{ steps.n.outputs.needed }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AGAIN: ${{ inputs.again }}
+    steps:
+      - id: n
+        run: |
+          tag=$(git ls-remote --tags --refs "$UPSTREAM" | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          test -n "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$AGAIN" != "true" ] && gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Smooth $tag is out here already."
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "Smooth $tag, with the module, is to be published."
+          fi
+
+  # Runs the code of others (the build scripts of libraries), so it may only read.
+  build:
+    needs: look
+    if: needs.look.outputs.needed == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.look.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MODULE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The module on the new version
+        run: |
+          git config user.name "ac-release"
+          git config user.email "ac-release@users.noreply.github.com"
+          git fetch -q "$UPSTREAM" "+refs/tags/*:refs/upstream/*"
+          module=$(git rev-parse HEAD)
+          base=""
+          for t in $(git for-each-ref --format='%(refname:strip=2)' refs/upstream | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vr); do
+            if git merge-base --is-ancestor "refs/upstream/$t" "$module"; then base=$t; break; fi
+          done
+          test -n "$base"
+          echo "The module was written on $base; it goes on $TAG."
+          echo "$base $module" > module.txt
+          git checkout -q -B build "refs/upstream/$TAG"
+          if ! git cherry-pick "refs/upstream/$base..$module"; then
+            echo "These files of Smooth changed where the module fits in:"
+            git diff --name-only --diff-filter=U | tee conflicts.txt
+            exit 1
+          fi
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --workspace --locked
+      - name: Build, looking for new versions in this repository
+        run: cargo build --release --locked -p smooth-shell
+        env:
+          SMOOTH_REPO: ${{ github.repository }}
+      - name: It says what it should
+        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
+      - name: It starts on a fresh Windows, without the Visual C++ runtime
+        run: "! grep -aqi vcruntime140 target/release/smooth.exe"
+      - name: It looks for new versions here
+        run: grep -aqF "$GITHUB_REPOSITORY" target/release/smooth.exe
+      - name: Notes
+        run: |
+          v="${TAG#v}"
+          read -r base module < module.txt
+          mkdir out
+          {
+            echo "Smooth $v, da versão oficial, com o módulo do ar-condicionado (SmartThings)."
+            echo
+            echo "O módulo foi escrito na $base e aplicado aqui sem mudanças (\`$MODULE\` em ${module:0:7})."
+            echo
+            awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md
+          } > out/notes.md
+          cp target/release/smooth.exe out/
+          cd out && sha256sum -t smooth.exe > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conflicts
+          path: conflicts.txt
+          if-no-files-found: ignore
+
+  # Only this may write, and it runs nothing but the steps below.
+  publish:
+    needs: [look, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.look.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - run: sha256sum --check --strict SHA256SUMS.txt
+        working-directory: out
+      # The tag goes on main: the code of the release is the module on the official version, which no branch here holds.
+      # Copies that are running compare the file with the sum GitHub keeps.
+      - run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/smooth.exe out/SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file out/notes.md -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" out/smooth.exe out/SHA256SUMS.txt --target main --title "Smooth ${TAG#v} + ar-condicionado" --notes-file out/notes.md -R "$GITHUB_REPOSITORY"
+          fi
+
+  # When the module does not fit, somebody has to be told: nothing is published until it does.
+  trouble:
+    needs: [look, build]
+    if: failure() && needs.look.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.look.outputs.tag }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          title="Smooth $TAG: o módulo do ar-condicionado precisa de ajuste"
+          if [ -n "$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[].number' 2> /dev/null)" ]; then
+            exit 0
+          fi
+          body="Saiu o Smooth $TAG, mas o módulo do ar-condicionado não entrou nele sem ajuste, ou os testes falharam. Nada foi publicado: o Smooth instalado continua na versão de antes, com o ar-condicionado funcionando.
+
+          O que aconteceu está em $RUN (os arquivos em conflito, se houver, estão no artefato \`conflicts\`)."
+          echo "$body" >> "$GITHUB_STEP_SUMMARY"
+          # With Issues off, GitHub's own mail about the failed run is the notice.
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body" || echo "Issues are off in this repository."
