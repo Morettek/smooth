@@ -2,11 +2,11 @@
 use super::*;
 use crate::climate::{self, Tie, MINUS};
 use crate::views::widgets::ac_widgets as words;
-use smooth_core::ac::t as tr;
+use smooth_core::ac::t;
 use smooth_core::ac::Change;
 
 pub fn name() -> &'static str {
-    tr("Air conditioner")
+    t("Air conditioner")
 }
 /// What readers of the screen hear.
 pub fn detail(st: &State) -> String {
@@ -46,7 +46,7 @@ pub fn island(f: &mut Flow, st: &State) {
     };
     let adjust = a.on && a.target.is_some();
     if adjust {
-        step(f, MINUS, tr("Cooler"), a.next(-1.0));
+        step(f, MINUS, t("Cooler"), a.next(-1.0));
         f.gap(5.0);
     }
     if let Some(t) = shown {
@@ -54,7 +54,7 @@ pub fn island(f: &mut Flow, st: &State) {
         f.gap(if adjust { 5.0 } else { 7.0 });
     }
     if adjust {
-        step(f, g::ADD, tr("Warmer"), a.next(1.0));
+        step(f, g::ADD, t("Warmer"), a.next(1.0));
         f.gap(8.0);
     }
     if a.on {
@@ -63,9 +63,9 @@ pub fn island(f: &mut Flow, st: &State) {
             f.gap(9.0);
             f.icon(g::REFRESH, 11.0, if a.swings() { c.accent } else { c.faint });
             f.gap(4.0);
-            f.text(if a.swings() { tr("Swinging") } else { tr("Still") }, 12.5, 400, c.dim);
+            f.text(if a.swings() { t("Swinging") } else { t("Still") }, 12.5, 400, c.dim);
         }
     } else {
-        f.text(tr("Off"), 12.5, 400, c.dim);
+        f.text(t("Off"), 12.5, 400, c.dim);
     }
 }
