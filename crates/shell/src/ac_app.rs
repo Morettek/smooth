@@ -3,7 +3,7 @@ use super::{App, Tick};
 use crate::climate::{self, AcAct, AcField, AcTick, Answer, Ask, PlanAct, Tie, Trouble};
 use crate::state::*;
 use crate::views::topic;
-use smooth_core::ac::t as tr;
+use smooth_core::ac::t;
 use smooth_core::ac::{Change, Draft};
 use smooth_core::config::{Config, Island, Zone};
 use smooth_core::edit::TextBox;
@@ -158,7 +158,7 @@ impl App {
                     }
                     match hhmm(&text) {
                         Some(m) => *at = m,
-                        None => return self.say(tr("The time is not valid"), &text),
+                        None => return self.say(t("The time is not valid"), &text),
                     }
                 }
                 let steps = d.steps(util::now(), offset);
