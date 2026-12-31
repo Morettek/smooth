@@ -1,6 +1,6 @@
 # Air conditioner module: each new version of Smooth, with the module on it, as a release of this repository.
 # The module is the branch `smooth-ar`: an official version, and the commits of the air conditioner on top of it.
-# See AR-CONDICIONADO.md on that branch.
+# See AR-CONDICIONADO.md on that branch. A change to this file runs it once.
 name: ac-release
 on:
   schedule:
